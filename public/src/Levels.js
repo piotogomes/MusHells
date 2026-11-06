@@ -121,7 +121,7 @@ export class Level5 extends BaseLevel {
         super.create();
         this.levelText = this.add.text(1500, 16, 'ZOOM', { fontSize: '42px', fill: '#ff0' });
         this.registry.set('level', this.scene.key);
-        this.cameras.main.startFollow(this.player);
+        this.cameras.main.startFollow(this.players[0]);
         this.cameras.main.setZoom(3);
         this.cameras.main.setBounds(0, 0, this.map.widthInPixels, this.map.heightInPixels);
 
@@ -174,6 +174,7 @@ export class Level7 extends BaseLevel {
         this.timerLevel = 40000
         super.createLayout('level7')
         super.create();
+        this.timerGeneration = this.aiManager.generation;
         this.levelText = this.add.text(1500, 16, 'FASTER', { fontSize: '42px', fill: '#ff0' });
         this.timerLevelText = this.add.text(850, 425, '', { fontSize: '64px', fill: 'rgb(255, 0, 128)' });
         this.registry.set('level', this.scene.key);
@@ -181,12 +182,15 @@ export class Level7 extends BaseLevel {
 
     update(time, delta) {
         super.update(time, delta)
+        if (this.timerGeneration !== this.aiManager.generation) {
+            this.timerGeneration = this.aiManager.generation;
+            this.timerLevel = 40000;
+        }
         this.timerLevel -= delta;
         const seconds = Math.max(0, this.timerLevel / 1000);
         this.timerLevelText.setText(seconds.toFixed(1))
         if (this.timerLevel <= 0) {
-            this.scene.pause()
-            this.scene.launch('GameOver', 'loser');
+            this.players.filter(player => player.isAlive).forEach(player => player.die('inactivity'));
         }
         this.objMovement('platform', 'plat8', 'vertical', 0.005, 1000, delta);
         this.objMovement('platform', 'plat5', 'horizontal', 0.0015, 1800, delta);
@@ -216,11 +220,12 @@ export class Level8 extends BaseLevel {
         this.levelText = this.add.text(1500, 16, 'Almost Over', { fontSize: '42px', fill: '#ff0' });
         this.registry.set('level', this.scene.key);
         this.platforms.getChildren().forEach(plat => {
-            if (plat.getData('ID').at(-1) > 5) {
-                this.physics.add.collider(this.player, plat, (player, plat) => {
-                    this.time.delayedCall(100, () => {
-                        plat.body.setAllowGravity(true);
-                    });
+            const platformNumber = Number(plat.getData('ID').replace('plat', ''));
+            if (platformNumber > 5) {
+                this.physics.add.collider(this.playerGroup, plat, (player, plat) => {
+                    if (plat.getData('fallingStarted')) return;
+                    plat.setData('fallingStarted', true);
+                    this.time.delayedCall(100, () => plat.body.setAllowGravity(true));
 
                 }, null, this);
 
@@ -240,6 +245,7 @@ export class Level8 extends BaseLevel {
 
 
     }
+
     nextLevel() {
         this.scene.start('GameOver', 'winner');
     }
@@ -261,7 +267,10 @@ export class Level9 extends BaseLevel {
         this.levelText = this.add.text(1500, 16, 'Fireballs', { fontSize: '42px', fill: '#ff0' });
         this.registry.set('level', this.scene.key);
         this.fireballsData = this.map.getObjectLayer('fireball');
-        this.fireballs = new Fireballs(this.scene, this.fireballsData);
+        this.fireballs = new Fireballs(this, this.fireballsData);
+        this.physics.add.overlap(this.playerGroup, this.fireballs, player => {
+            if (player.isAlive) player.die();
+        });
     }
 
     update(time, delta) {

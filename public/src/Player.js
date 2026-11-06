@@ -12,14 +12,25 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     dashBarTween;
     dashBarBG;
     dashBar;
+    dashEndEvent = null;
+    dashCooldownEvent = null;
     timer = 0;
+    elapsedTime = 0;
     minDist = Infinity;
+    lastProgressDist = Infinity;
+    targetStartDistance = 0;
+    currentTargetProgress = 0;
+    objectiveProgressScore = 0;
+    currentTarget = null;
+    currentTargetType = null;
 
     // Propriedades para a IA
     brain = null;
     isAlive = true;
     coinsCollected = 0;
     reachedDoor = false;
+    solutionTime = null;
+    openedDoorsSet = new Set();
 
     // Controles virtuais simulam as teclas para a IA
     aiControls = {
@@ -73,6 +84,7 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     update(controls, delta) {
         this.timer += delta;
         if (!this.isAlive) return;
+        this.elapsedTime += delta;
 
         // Se passar "controls" (jogador humano), usa ele; se não, usa aiControls
         const currentControls = controls || this.aiControls;
@@ -205,12 +217,12 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
         this.canDash = false;
         this.body.allowGravity = false;
         this.dashTimer = 250;
-        this.scene.time.delayedCall(this.dashTimer, () => {
+        this.dashEndEvent = this.scene.time.delayedCall(this.dashTimer, () => {
             this.isDashing = false;
             this.body.allowGravity = true;
             this.setVelocity(0, 0);
         }, [], this);
-        this.scene.time.delayedCall(this.dashCooldown, () => {
+        this.dashCooldownEvent = this.scene.time.delayedCall(this.dashCooldown, () => {
             this.canDash = true;
         }, [], this);
     }
@@ -221,8 +233,8 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
 
         // 1. Eixo Horizontal (Evita apertar esquerda e direita juntos)
         // Só ativa se passar de 0.5 e for mais forte que a direção oposta
-        this.aiControls.left.isDown = outputs[0] > 0.5 && outputs[0] > outputs[1];
-        this.aiControls.right.isDown = outputs[1] > 0.5 && outputs[1] > outputs[0];
+        this.aiControls.left.isDown = outputs[0] > outputs[1];
+        this.aiControls.right.isDown = outputs[1] > outputs[0];
 
         // 2. Pulo (Simula o justDown para não voar ou pular infinito)
         const wantJump = outputs[2] > 0.5;
@@ -237,18 +249,20 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
 
         // 4. Eixo Vertical (Cima / Baixo - Útil para mirar o dash omnidirecional)
         // Também previne mirar pra cima e pra baixo ao mesmo tempo
-        this.aiControls.up.isDown = outputs[4] > 0.5 && outputs[4] > outputs[5];
-        this.aiControls.down.isDown = outputs[5] > 0.5 && outputs[5] > outputs[4];
+        this.aiControls.up.isDown = outputs[4] > outputs[5];
+        this.aiControls.down.isDown = outputs[5] > outputs[4];
     }
 
     die(cause) {
-        if(cause === "inactivity") {
-            this.brain.score -= 2000;
+        if (cause === "inactivity") {
+            this.brain.score -= 10000;
         }
         else {
-            this.brain.score -= 50;
+            this.brain.score -= 5000;
         }
         this.isAlive = false;
+        this.cancelDashEvents();
+        this.setVelocity(0, 0);
         this.setVisible(false);
         this.body.enable = false;
         this.dashBarBG.setVisible(false);
@@ -256,22 +270,61 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     }
 
     reset(x, y, newBrain) {
+        this.cancelDashEvents();
         this.timerReset();
+        this.elapsedTime = 0;
+        this.objectiveProgressScore = 0;
         this.setPosition(x, y);
+        this.body.reset(x, y);
+        this.body.allowGravity = true;
+        this.setVelocity(0, 0);
         this.minDist = Infinity;
+        this.lastProgressDist = Infinity;
+        this.targetStartDistance = 0;
+        this.currentTargetProgress = 0;
+        this.currentTarget = null;
+        this.currentTargetType = null;
         this.brain = newBrain;
         if (this.brain) this.brain.score = 0;
         this.isAlive = true;
+        this.isDashing = false;
+        this.canDash = true;
+        this.wallJumpTimer = 0;
+        this.isJumping = false;
+        this.jumpTimer = 0;
+        this.jumps = 1;
+        this.dashBarTween.stop();
+        this.dashBar.scaleX = 1;
+        Object.values(this.aiControls).forEach(control => {
+            control.isDown = false;
+            if ('isUp' in control) control.isUp = true;
+            if ('justDown' in control) control.justDown = false;
+        });
+        this.collectedCoinsSet = new Set();
+        this.collectedBonesSet = new Set();
+        this.openedDoorsSet.clear();
         this.setVisible(true);
         this.body.enable = true;
         this.dashBarBG.setVisible(true);
         this.dashBar.setVisible(true);
         this.coinsCollected = 0;
         this.reachedDoor = false;
+        this.solutionTime = null;
     }
 
     timerReset() {
         this.timer = 0;
+    }
+
+    openDoor(doorID) {
+        this.openedDoorsSet.add(doorID);
+    }
+
+    cancelDashEvents() {
+        this.dashEndEvent?.remove(false);
+        this.dashCooldownEvent?.remove(false);
+        this.dashEndEvent = null;
+        this.dashCooldownEvent = null;
     }
 
     takeDamage(obj) {

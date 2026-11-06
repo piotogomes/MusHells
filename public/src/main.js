@@ -3,8 +3,7 @@ import Phaser from 'phaser';
 import Boot from './Boot'
 import Pause from './Pause'
 import Start from './Start'
-import AIManager from './AIManager'
-import { Level1, Level2, Level3, Level4, Level5, Level6, Level7, Level8 } from './Levels';
+import { Level1, Level2, Level3, Level4, Level5, Level6, Level7, Level8, Level9 } from './Levels';
 import GameOver from './GameOver'
 
 let config = {
@@ -20,11 +19,12 @@ let config = {
         arcade: {
             gravity: { y: 970 },
             // debug: true,
-            fps: 60,
-            fixedStep: true
+            fps: 300,
+            fixedStep: true,
+            forceSetTimeOut: true
         }
     },
-    scene: [Boot, AIManager, Start, Level1, Level2, Level3, Level4, Level5, Level6, Level7, Level8, Pause, GameOver],
+    scene: [Boot, Start, Level1, Level2, Level3, Level4, Level5, Level6, Level7, Level8, Level9, Pause, GameOver],
 
     scale: {
         mode: Phaser.Scale.FIT,

@@ -3,7 +3,9 @@ import Utils from './Utils.js';
 import AIManager from './AIManager.js';
 import Phaser from 'phaser';
 
-const POP_SIZE = 50;
+const POP_SIZE = 100;
+const AI_UPDATE_INTERVAL = 1000 / 60 * 4;
+const OBJECTIVE_APPROACH_REWARD = 75000;
 
 import { Coins, Doors, Bones, Spikes, Platforms, Fireballs } from './GameObjects.js';
 export default class BaseLevel extends Phaser.Scene {
@@ -15,6 +17,8 @@ export default class BaseLevel extends Phaser.Scene {
     init() {
 
         this.gameOver = false;
+        this.aiSolved = false;
+        this.aiUpdateAccumulator = 0;
         this.scoreText;
         this.deathCounter;
         this.dashTimer = 0;
@@ -31,6 +35,7 @@ export default class BaseLevel extends Phaser.Scene {
 
 
     create() {
+        this.events.once('shutdown', () => this.aiManager.dispose());
 
         this.input.keyboard.on('keydown-R', () => {
             // this.registry.set('score', JSON.parse(localStorage.getItem('save')).score);
@@ -92,7 +97,13 @@ export default class BaseLevel extends Phaser.Scene {
 
 
     }
+
     update(time, delta) {
+        this.aiUpdateAccumulator += delta;
+        if (this.aiUpdateAccumulator >= AI_UPDATE_INTERVAL) {
+            this.updateAIPlayers(this.aiUpdateAccumulator);
+            this.aiUpdateAccumulator %= AI_UPDATE_INTERVAL;
+        }
         if (this.registry.get('life') == 0) {
             this.gameOver = true;
         }
@@ -101,7 +112,6 @@ export default class BaseLevel extends Phaser.Scene {
             this.scene.launch('GameOver', 'loser');
         }
         // this.player.update(this.activeControls, delta);
-        this.updateAIPlayers(delta);
         this.registry.inc('timer', delta / 16.6 / 60);
     }
 
@@ -279,7 +289,6 @@ export default class BaseLevel extends Phaser.Scene {
         for (let i = 0; i < popSize; i++) {
             let brain = this.aiManager.population[i];
             let player = new Player(this, 150, 700, brain);
-            console.log(player);
             player.setAlpha(0.3);
 
             // Simula o efeito inicial do seu código (gravidade desligada no fade-in)
@@ -291,6 +300,7 @@ export default class BaseLevel extends Phaser.Scene {
 
             this.players.push(player);
             this.playerGroup.add(player);
+            player.setCollideWorldBounds(true);
         }
 
         // Restaura a gravidade após o fade-in para toda a população
@@ -302,7 +312,13 @@ export default class BaseLevel extends Phaser.Scene {
 
         // 3. Colisões Sólidas (Eles batem nas paredes normalmente)
         this.physics.add.collider(this.playerGroup, this.platforms);
-        this.physics.add.collider(this.playerGroup, this.doors);
+        this.physics.add.collider(
+            this.playerGroup,
+            this.doors,
+            null,
+            (player, door) => !player.openedDoorsSet.has(door.getData('ID')),
+            this
+        );
         this.physics.add.collider(this.playerGroup, this.floor, null, null, this);
 
         // 4. Coletar Moedas (Sem destruir a moeda do cenário)
@@ -320,10 +336,15 @@ export default class BaseLevel extends Phaser.Scene {
         this.physics.add.overlap(this.playerGroup, this.bones, (player, bone) => {
             if (!player.isAlive) return;
 
-            if (!player.collectedBonesSet.has(bone)) {
-                player.collectedBonesSet.add(bone);
-                // Você pode usar isso depois para dar pontos extras de inteligência para a IA
-                player.brain.score += 1000;
+            const boneID = bone.getData('ID');
+            if (!player.collectedBonesSet.has(boneID)) {
+                player.collectedBonesSet.add(boneID);
+                player.timerReset();
+                const matchingDoor = this.doors.getChildren()
+                    .find(door => door.getData('ID') === boneID);
+                if (matchingDoor) {
+                    player.openDoor(matchingDoor.getData('ID'));
+                }
             }
         });
 
@@ -336,10 +357,25 @@ export default class BaseLevel extends Phaser.Scene {
 
         // 7. Chegar no Portal / Final da Fase
         this.physics.add.overlap(this.playerGroup, this.portals, (player, portal) => {
-            if (!player.isAlive) return;
+            if (!player.isAlive || this.aiSolved) return;
+            const hasAllDoorsOpen = this.doors.getChildren().every(door =>
+                player.openedDoorsSet.has(door.getData('ID'))
+            );
+            if (!hasAllDoorsOpen) return;
 
-            // player.reachedDoor = true;
-            player.die(); // Mata a IA para ela parar de se mover (ela zera a fase)
+            console.log(
+                `[AI] Player ${this.players.indexOf(player)} reached the portal in ${this.scene.key}.`,
+                {
+                    coins: player.coinsCollected,
+                    bones: player.collectedBonesSet.size,
+                    elapsedSeconds: Number((player.elapsedTime / 1000).toFixed(2))
+                }
+            );
+            player.reachedDoor = true;
+            player.solutionTime = player.elapsedTime;
+            player.brain.score = this.calculateAIFitness(player, 1000000);
+            player.isAlive = false;
+            player.body.enable = false;
         });
     }
 
@@ -439,46 +475,121 @@ export default class BaseLevel extends Phaser.Scene {
     }
 
     updateAIPlayers(delta) {
+        if (this.aiSolved) return;
+
         const maxDiagonal = 1000;
         const playersAtivos = this.players.filter(p => p.isAlive);
         playersAtivos.forEach((player) => {
-            if (player.timer > 3000) {
+            if (player.timer > 10000) {
                 player.die("inactivity");
                 return;
             }
 
-            let remainingCoins = this.coins.getChildren().filter(coin => !player.collectedCoinsSet.has(coin))
-            let nearestCoin = Utils.nearestObj(player, remainingCoins)
-            const distAtual = Phaser.Math.Distance.Between(player.x, player.y, nearestCoin.x, nearestCoin.y);
-            if (distAtual < player.minDistance) {
-                player.minDistance = distAtual;
+            const targetCollected = player.currentTargetType === 'bone'
+                ? player.collectedBonesSet.has(player.currentTarget?.getData('ID'))
+                : !player.currentTarget?.active;
+
+            if (!player.currentTarget || targetCollected) {
+                if (targetCollected) {
+                    player.objectiveProgressScore += player.currentTargetProgress * OBJECTIVE_APPROACH_REWARD;
+                }
+                const remainingBones = this.bones.getChildren()
+                    .filter(bone => !player.collectedBonesSet.has(bone.getData('ID')));
+                const targets = remainingBones.length ? remainingBones : this.portals.getChildren();
+
+                player.currentTarget = Utils.nearestObj(player, targets);
+                player.currentTargetType = remainingBones.length ? 'bone' : 'portal';
+                player.minDist = Infinity;
+                player.lastProgressDist = Infinity;
+                player.targetStartDistance = player.currentTarget
+                    ? Phaser.Math.Distance.Between(
+                        player.x,
+                        player.y,
+                        player.currentTarget.x,
+                        player.currentTarget.y
+                    )
+                    : 0;
+                player.currentTargetProgress = 0;
+                player.timerReset();
             }
-            const progress = 1 - Math.min(player.minDistance / maxDiagonal, 1);
 
-            // 1. Coleta os inputs da tela (sua lógica do neural.js)
-            const dx = (nearestCoin.x - player.x) / this.sys.game.config.width;
-            const dy = (nearestCoin.y - player.y) / this.sys.game.config.height;
+            const target = player.currentTarget;
+            if (!target) {
+                player.die();
+                return;
+            }
+
+            const distAtual = Phaser.Math.Distance.Between(player.x, player.y, target.x, target.y);
+            if (distAtual < player.minDist) {
+                player.minDist = distAtual;
+                player.currentTargetProgress = Phaser.Math.Clamp(
+                    (player.targetStartDistance - player.minDist) / Math.max(player.targetStartDistance, 1),
+                    0,
+                    1
+                );
+                if (player.lastProgressDist - distAtual >= 32) {
+                    player.lastProgressDist = distAtual;
+                    player.timerReset();
+                }
+            }
+
+            const dx = (target.x - player.x) / maxDiagonal;
+            const dy = (target.y - player.y) / maxDiagonal;
+            const nearestHazard = Utils.nearestObj(player, [
+                ...this.lava.getChildren(),
+                ...this.spikes.getChildren(),
+                ...(this.fireballs?.getChildren() ?? [])
+            ]);
+            const hazardDx = nearestHazard ? (nearestHazard.x - player.x) / maxDiagonal : 0;
+            const hazardDy = nearestHazard ? (nearestHazard.y - player.y) / maxDiagonal : 0;
             const dash = player.canDash ? 1 : 0
-            const floor = player.body.onFloor() ? 1 : 0;
+            const jump = (player.body.onFloor() || player.body.onWall()) ? 1 : 0;
 
-            const inputs = [dx, dy, dash, floor];
-            player.brain.score = (player.coinsCollected * 100) + progress * 10 - ((player.timer / 6000) * 0.1);
+            const inputs = [
+                dx,
+                dy,
+                Phaser.Math.Clamp(player.body.velocity.x / 800, -1, 1),
+                Phaser.Math.Clamp(player.body.velocity.y / 800, -1, 1),
+                dash,
+                jump,
+                hazardDx,
+                hazardDy
+            ];
+            player.brain.score = this.calculateAIFitness(player);
 
 
-            console.log(player.brain.score);
-            // 2. A IA decide (TensorFlow ou Carrot)
             const output = this.aiManager.think(player.brain, inputs);
-            // 3. Injeta a decisão nos controles virtuais do Player
             player.applyAICommands(output);
-
-            // 4. O PULO DO GATO: Passamos NULL no primeiro parâmetro!
-            // Assim ele sabe que não deve ler o teclado humano.
             player.update(null, delta);
 
         });
-        if (playersAtivos.length === 0) {
-            this.aiManager.nextGeneration(this.players);
+        if (playersAtivos.length === 0 && !this.aiSolved) {
+            const result = this.aiManager.nextGeneration(this.players);
+            if (result?.converged) {
+                this.aiSolved = true;
+                console.log(`[AI] ${this.scene.key} training converged.`, {
+                    ...result,
+                    modelParameters: result.modelParameters
+                });
+                this.add.text(950, 450, `${this.scene.key.toUpperCase()} MASTERED`, {
+                    fontSize: '56px',
+                    color: '#ffffff',
+                    backgroundColor: '#167c45',
+                    padding: { x: 18, y: 12 }
+                }).setOrigin(0.5).setDepth(100);
+                this.time.delayedCall(1500, () => this.nextLevel());
+            }
         }
+    }
+
+    calculateAIFitness(player, completionBonus = 0) {
+        const elapsedSeconds = player.elapsedTime / 1000;
+
+        return (player.coinsCollected * 500)
+            + (player.collectedBonesSet.size * 100000)
+            + ((player.objectiveProgressScore + player.currentTargetProgress * OBJECTIVE_APPROACH_REWARD))
+            + completionBonus
+            - (elapsedSeconds * 1000);
     }
 
     pauseGame() {
@@ -491,5 +602,3 @@ export default class BaseLevel extends Phaser.Scene {
         this.scene.launch(this.scene);
     }
 }
-
-
