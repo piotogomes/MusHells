@@ -1,8 +1,12 @@
 import Phaser from 'phaser';
 
+const DASH_DURATION_MS = 250;
+const DASH_COOLDOWN_MS = 1500;
+
 export default class Player extends Phaser.Physics.Arcade.Sprite {
-    dashTimer = 250;
-    dashCooldown = 1500;
+    dashTimer = DASH_DURATION_MS;
+    dashCooldown = DASH_COOLDOWN_MS;
+    dashCooldownRemaining = DASH_COOLDOWN_MS;
     canDash = true;
     wallJumpTimer = 0;
     isJumping;
@@ -85,6 +89,22 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
         this.timer += delta;
         if (!this.isAlive) return;
         this.elapsedTime += delta;
+
+        if (!this.canDash) {
+            this.dashCooldownRemaining -= delta;
+            if (this.dashCooldownRemaining <= 0) {
+                this.canDash = true;
+                this.dashCooldownRemaining = this.dashCooldown;
+            }
+        }
+        if (this.isDashing) {
+            this.dashTimer -= delta;
+            if (this.dashTimer <= 0) {
+                this.isDashing = false;
+                this.body.allowGravity = true;
+                this.setVelocity(0, 0);
+            }
+        }
 
         // Se passar "controls" (jogador humano), usa ele; se não, usa aiControls
         const currentControls = controls || this.aiControls;
@@ -216,15 +236,8 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
         this.isDashing = true;
         this.canDash = false;
         this.body.allowGravity = false;
-        this.dashTimer = 250;
-        this.dashEndEvent = this.scene.time.delayedCall(this.dashTimer, () => {
-            this.isDashing = false;
-            this.body.allowGravity = true;
-            this.setVelocity(0, 0);
-        }, [], this);
-        this.dashCooldownEvent = this.scene.time.delayedCall(this.dashCooldown, () => {
-            this.canDash = true;
-        }, [], this);
+        this.dashTimer = DASH_DURATION_MS;
+        this.dashCooldownRemaining = this.dashCooldown;
     }
 
     // Método para o Neural.js injetar os comandos da IA a cada frame
@@ -254,6 +267,7 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     }
 
     die(cause) {
+        if (this.brain) this.scene.aiManager?.recordDeath(cause || 'hazard');
         if (cause === "inactivity") {
             this.brain.score -= 10000;
         }
@@ -289,6 +303,8 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
         this.isAlive = true;
         this.isDashing = false;
         this.canDash = true;
+        this.dashCooldownRemaining = this.dashCooldown;
+        this.dashTimer = DASH_DURATION_MS;
         this.wallJumpTimer = 0;
         this.isJumping = false;
         this.jumpTimer = 0;

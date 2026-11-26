@@ -1,6 +1,8 @@
 import BaseLevel from "./BaseLevel";
 import { Fireballs } from "./GameObjects";
 
+const LEVEL7_TIMER_MS = 40000;
+
 export class Level1 extends BaseLevel {
 
     constructor() {
@@ -171,7 +173,7 @@ export class Level7 extends BaseLevel {
         this.load.tilemapTiledJSON('level7', 'assets/levelsData/layout6.json');
     }
     create() {
-        this.timerLevel = 40000
+        this.timerLevel = LEVEL7_TIMER_MS
         super.createLayout('level7')
         super.create();
         this.timerGeneration = this.aiManager.generation;
@@ -182,16 +184,8 @@ export class Level7 extends BaseLevel {
 
     update(time, delta) {
         super.update(time, delta)
-        if (this.timerGeneration !== this.aiManager.generation) {
-            this.timerGeneration = this.aiManager.generation;
-            this.timerLevel = 40000;
-        }
-        this.timerLevel -= delta;
         const seconds = Math.max(0, this.timerLevel / 1000);
         this.timerLevelText.setText(seconds.toFixed(1))
-        if (this.timerLevel <= 0) {
-            this.players.filter(player => player.isAlive).forEach(player => player.die('inactivity'));
-        }
         this.objMovement('platform', 'plat8', 'vertical', 0.005, 1000, delta);
         this.objMovement('platform', 'plat5', 'horizontal', 0.0015, 1800, delta);
         this.objMovement('platform', 'plat5', 'vertical', 0.0015, 1800, delta);
@@ -201,6 +195,19 @@ export class Level7 extends BaseLevel {
 
 
 
+    }
+
+    onFixedPhysicsDecision(delta) {
+        this.timerLevel -= delta;
+        if (this.timerLevel <= 0) {
+            this.players.filter(player => player.isAlive)
+                .forEach(player => player.die('timeout'));
+        }
+    }
+
+    onGenerationReset() {
+        this.timerLevel = LEVEL7_TIMER_MS;
+        this.timerGeneration = this.aiManager.generation;
     }
 }
 
@@ -225,7 +232,7 @@ export class Level8 extends BaseLevel {
                 this.physics.add.collider(this.playerGroup, plat, (player, plat) => {
                     if (plat.getData('fallingStarted')) return;
                     plat.setData('fallingStarted', true);
-                    this.time.delayedCall(100, () => plat.body.setAllowGravity(true));
+                    plat.body.setAllowGravity(true);
 
                 }, null, this);
 
@@ -268,8 +275,9 @@ export class Level9 extends BaseLevel {
         this.registry.set('level', this.scene.key);
         this.fireballsData = this.map.getObjectLayer('fireball');
         this.fireballs = new Fireballs(this, this.fireballsData);
+        this.captureDynamicInitialState();
         this.physics.add.overlap(this.playerGroup, this.fireballs, player => {
-            if (player.isAlive) player.die();
+            if (player.isAlive) player.die('fireball');
         });
     }
 

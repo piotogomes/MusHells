@@ -4,8 +4,10 @@ import AIManager from './AIManager.js';
 import Phaser from 'phaser';
 
 const POP_SIZE = 100;
-const AI_UPDATE_INTERVAL = 1000 / 60 * 4;
 const OBJECTIVE_APPROACH_REWARD = 75000;
+const AI_STEPS_PER_DECISION = 4;
+const FIXED_STEP_MS = 1000 / 60;
+const MAX_EPISODE_SECONDS = 120;
 
 import { Coins, Doors, Bones, Spikes, Platforms, Fireballs } from './GameObjects.js';
 export default class BaseLevel extends Phaser.Scene {
@@ -18,7 +20,6 @@ export default class BaseLevel extends Phaser.Scene {
 
         this.gameOver = false;
         this.aiSolved = false;
-        this.aiUpdateAccumulator = 0;
         this.scoreText;
         this.deathCounter;
         this.dashTimer = 0;
@@ -36,6 +37,18 @@ export default class BaseLevel extends Phaser.Scene {
 
     create() {
         this.events.once('shutdown', () => this.aiManager.dispose());
+        this.aiPhysicsSteps = 0;
+        this.dynamicMovementConfigs = new Map();
+        this.physics.world.on('worldstep', () => {
+            if (this.aiSolved) return;
+            this.aiPhysicsSteps++;
+            if (this.aiPhysicsSteps < AI_STEPS_PER_DECISION) return;
+            this.aiPhysicsSteps = 0;
+            this.applyDynamicMovements();
+            const fixedDecisionDelta = FIXED_STEP_MS * AI_STEPS_PER_DECISION;
+            this.onFixedPhysicsDecision?.(fixedDecisionDelta);
+            this.updateAIPlayers(FIXED_STEP_MS * AI_STEPS_PER_DECISION);
+        });
 
         this.input.keyboard.on('keydown-R', () => {
             // this.registry.set('score', JSON.parse(localStorage.getItem('save')).score);
@@ -50,7 +63,7 @@ export default class BaseLevel extends Phaser.Scene {
         this.lifeText = this.add.text(16, 40, `Life: ${this.registry.get('life')}`, { fontSize: '24px', fill: '#fff' });
         this.deathCounter = this.add.text(16, 66, `Deaths: ${this.registry.get('deaths')}`, { fontSize: '24px', fill: '#b8190e' });
 
-        this.coins = new Coins(this, this.coinsData)
+        this.coins = new Coins(this, this.coinsData, false)
         this.doors = new Doors(this, this.doorsData)
         this.bones = new Bones(this, this.bonesData)
 
@@ -75,6 +88,7 @@ export default class BaseLevel extends Phaser.Scene {
         this.createInputs()
         // this.createPlayer();
         this.createAIPlayers(POP_SIZE);
+        this.captureDynamicInitialState();
 
 
 
@@ -99,11 +113,6 @@ export default class BaseLevel extends Phaser.Scene {
     }
 
     update(time, delta) {
-        this.aiUpdateAccumulator += delta;
-        if (this.aiUpdateAccumulator >= AI_UPDATE_INTERVAL) {
-            this.updateAIPlayers(this.aiUpdateAccumulator);
-            this.aiUpdateAccumulator %= AI_UPDATE_INTERVAL;
-        }
         if (this.registry.get('life') == 0) {
             this.gameOver = true;
         }
@@ -134,6 +143,27 @@ export default class BaseLevel extends Phaser.Scene {
     }
 
     objMovement(objType, ID, type, freq, range, delta) {
+        const key = `${objType}:${ID}`;
+        if (!this.dynamicMovementConfigs.has(key)) {
+            this.dynamicMovementConfigs.set(key, { objType, ID, type, freq, range });
+        }
+    }
+
+    applyDynamicMovements() {
+        const delta = FIXED_STEP_MS * AI_STEPS_PER_DECISION;
+        this.dynamicMovementConfigs.forEach((movement) => {
+            this.applyObjMovement(
+                movement.objType,
+                movement.ID,
+                movement.type,
+                movement.freq,
+                movement.range,
+                delta
+            );
+        });
+    }
+
+    applyObjMovement(objType, ID, type, freq, range, delta) {
         let obj;
         if (objType === 'spike') {
             obj = this.spikeMap.get(ID);
@@ -157,6 +187,65 @@ export default class BaseLevel extends Phaser.Scene {
             obj.body.setVelocityX(velocityValue);
             obj.body.setVelocityY(Math.sin(t * freq) * (range * freq * 100));
         }
+    }
+
+    captureDynamicInitialState() {
+        if (!this.dynamicInitialState) this.dynamicInitialState = new Map();
+        const groups = [
+            this.platforms,
+            this.spikes,
+            this.fireballs,
+            this.coins
+        ];
+        groups.forEach(group => {
+            group?.getChildren().forEach(obj => {
+                const key = obj.getData('ID') || obj.texture?.key;
+                if (!key) return;
+                if (!this.dynamicInitialState.has(key)) {
+                    this.dynamicInitialState.set(key, {
+                        x: obj.x,
+                        y: obj.y,
+                        angle: obj.angle,
+                        velocityX: obj.body?.velocity.x ?? 0,
+                        velocityY: obj.body?.velocity.y ?? 0,
+                        allowGravity: obj.body?.allowGravity ?? false,
+                        timer: obj.getData('Timer') ?? 0
+                    });
+                }
+            });
+        });
+    }
+
+    resetDynamicLevelState() {
+        this.captureDynamicInitialState();
+        this.onGenerationReset?.();
+        const groups = [
+            this.platforms,
+            this.spikes,
+            this.fireballs,
+            this.coins
+        ];
+        groups.forEach(group => {
+            group?.getChildren().forEach(obj => {
+                const key = obj.getData('ID') || obj.texture?.key;
+                const initial = this.dynamicInitialState.get(key);
+                if (!initial) return;
+                obj.setActive(true).setVisible(true);
+                obj.setPosition(initial.x, initial.y);
+                obj.setAngle(initial.angle);
+                if (obj.texture?.key === 'coin') {
+                    obj.setScale(1);
+                    obj.body?.setOffset(0, 0);
+                }
+                obj.body?.reset(initial.x, initial.y);
+                obj.body?.setVelocity(initial.velocityX, initial.velocityY);
+                obj.body?.setAllowGravity(initial.allowGravity);
+                obj.body && (obj.body.enable = true);
+                obj.setData('Timer', initial.timer);
+                obj.setData('fallingStarted', false);
+            });
+        });
+        this.aiPhysicsSteps = 0;
     }
 
     collectBone(player, bone) {
@@ -352,7 +441,13 @@ export default class BaseLevel extends Phaser.Scene {
         const dmgObjects = [this.lava, this.spikes];
         this.physics.add.overlap(this.playerGroup, dmgObjects, (player, obj) => {
             if (!player.isAlive) return;
-            player.die();
+            const textureKey = obj.texture?.key;
+            const cause = textureKey === 'lava'
+                ? 'lava'
+                : textureKey === 'spike'
+                    ? 'spike'
+                    : 'hazard';
+            player.die(cause);
         });
 
         // 7. Chegar no Portal / Final da Fase
@@ -480,6 +575,10 @@ export default class BaseLevel extends Phaser.Scene {
         const maxDiagonal = 1000;
         const playersAtivos = this.players.filter(p => p.isAlive);
         playersAtivos.forEach((player) => {
+            if (player.elapsedTime >= MAX_EPISODE_SECONDS * 1000) {
+                player.die("timeout");
+                return;
+            }
             if (player.timer > 10000) {
                 player.die("inactivity");
                 return;

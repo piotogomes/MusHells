@@ -3,7 +3,7 @@ import Phaser from 'phaser';
 export class Coins extends Phaser.Physics.Arcade.Group {
 
 
-    constructor(scene, data) {
+    constructor(scene, data, animate = true) {
 
         super(scene.physics.world, scene)
         data.objects.forEach(obj => {
@@ -14,34 +14,36 @@ export class Coins extends Phaser.Physics.Arcade.Group {
             img.body.setImmovable(true);
             img.setData('ID', obj.name);
         });
-        this.scene.add.tween({
-            targets: this.getChildren(),
-            scaleX: -2,
-            ease: 'Sine.easeInOut',
-            duration: 500,
-            repeat: -1,
-            yoyo: true,
-            onRepeat: () => {
-                this.scene.time.delayedCall(250, () => {
-                    this.getChildren().forEach(coin => {
-                        coin.body.setOffset(coin.width, 0);
-                    });
-                })
-                this.scene.time.delayedCall(750, () => {
-                    this.getChildren().forEach(coin => {
-                        coin.body.setOffset(0, 0);
-                    });
-                })
-            },
-        })
-        this.scene.add.tween({
-            targets: this.getChildren(),
-            y: "-=20",
-            ease: 'Sine.easeInOut',
-            duration: 1000,
-            repeat: -1,
-            yoyo: true
-        })
+        if (animate) {
+            this.scene.add.tween({
+                targets: this.getChildren(),
+                scaleX: -2,
+                ease: 'Sine.easeInOut',
+                duration: 500,
+                repeat: -1,
+                yoyo: true,
+                onRepeat: () => {
+                    this.scene.time.delayedCall(250, () => {
+                        this.getChildren().forEach(coin => {
+                            coin.body.setOffset(coin.width, 0);
+                        });
+                    })
+                    this.scene.time.delayedCall(750, () => {
+                        this.getChildren().forEach(coin => {
+                            coin.body.setOffset(0, 0);
+                        });
+                    })
+                },
+            })
+            this.scene.add.tween({
+                targets: this.getChildren(),
+                y: "-=20",
+                ease: 'Sine.easeInOut',
+                duration: 1000,
+                repeat: -1,
+                yoyo: true
+            })
+        }
 
     }
 
